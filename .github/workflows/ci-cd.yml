@@ -1,0 +1,84 @@
+name: Build and Push to Local Registry
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  REGISTRY: 127.0.0.1:5000
+  IMAGE_NAME: podman-ci-demo
+
+jobs:
+  build:
+    runs-on: [self-hosted, hetzner, podman, build]
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Display system info
+        run: |
+          echo "🖥️  System Information"
+          echo "Runner: $(hostname)"
+          echo "Podman: $(podman --version)"
+          echo "Buildah: $(buildah --version)"
+          echo "Date: $(date)"
+          df -h /
+
+      - name: Build image with Buildah
+        run: |
+          echo "🏗️  Building image..."
+          buildah bud \
+            --format docker \
+            --layers \
+            -t $REGISTRY/$IMAGE_NAME:$GITHUB_SHA \
+            -t $REGISTRY/$IMAGE_NAME:latest \
+            --label "git.commit=$GITHUB_SHA" \
+            --label "git.ref=$GITHUB_REF" \
+            --label "build.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            .
+
+      - name: Scan image for vulnerabilities
+        run: |
+          echo "🔍 Scanning image for vulnerabilities..."
+          trivy image \
+            --severity HIGH,CRITICAL \
+            --exit-code 0 \
+            $REGISTRY/$IMAGE_NAME:latest || echo "⚠️  Vulnerabilities found (non-blocking)"
+
+      - name: Test image
+        run: |
+          echo "🧪 Testing image..."
+          # Run container temporarily
+          podman run -d --name test-app -p 8888:8080 $REGISTRY/$IMAGE_NAME:latest
+          sleep 3
+          
+          # Test health endpoint
+          curl -f http://localhost:8888/health || exit 1
+          echo "✅ Health check passed"
+          
+          # Cleanup
+          podman stop test-app
+          podman rm test-app
+
+      - name: Push to local registry
+        run: |
+          echo "📦 Pushing to registry..."
+          buildah push $REGISTRY/$IMAGE_NAME:$GITHUB_SHA
+          buildah push $REGISTRY/$IMAGE_NAME:latest
+          echo "✅ Push complete!"
+
+      - name: Image details
+        run: |
+          echo "📋 Image Details:"
+          echo "  Registry: $REGISTRY"
+          echo "  Image: $IMAGE_NAME"
+          echo "  Tags: latest, $GITHUB_SHA"
+          echo "  Size: $(podman images $REGISTRY/$IMAGE_NAME:latest --format '{{.Size}}')"
+
+      - name: Deployment instructions
+        run: |
+          echo "🚀 To deploy this image:"
+          echo "  podman run -d -p 8080:8080 $REGISTRY/$IMAGE_NAME:latest"
